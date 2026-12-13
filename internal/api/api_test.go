@@ -245,3 +245,154 @@ func TestCatalogFlow(t *testing.T) {
 	c.expect(409, "DELETE", "/products/"+pid, nil, nil)
 	c.expect(404, "GET", "/products/999999999", nil, nil)
 }
+
+// joinRow mirrors one row of /reports/brand-product-join.
+type joinRow struct {
+	BrandID      *int64  `json:"brand_id"`
+	BrandName    *string `json:"brand_name"`
+	ProductID    *int64  `json:"product_id"`
+	CategoryName *string `json:"category_name"`
+}
+
+func (r joinRow) hasBrand(id int64) bool {
+	return r.BrandID != nil && *r.BrandID == id
+}
+
+func (r joinRow) hasProduct(id int64) bool {
+	return r.ProductID != nil && *r.ProductID == id
+}
+
+// TestBrandJoins builds the scenario from the challenge: a brand with products,
+// a brand with NO products, and a product with NO brand, then checks what each
+// join type returns.
+func TestBrandJoins(t *testing.T) {
+	c := client{t: t, h: newHandler(t)}
+	sfx := fmt.Sprint(time.Now().UnixNano())
+
+	var cat, withProducts, noProducts, withBrand, noBrand struct {
+		ID int64 `json:"id"`
+	}
+	c.expect(201, "POST", "/categories", obj{"name": "Cars " + sfx}, &cat)
+	c.expect(201, "POST", "/brands", obj{"name": "Has products " + sfx}, &withProducts)
+	c.expect(201, "POST", "/brands", obj{"name": "Ford " + sfx}, &noProducts)
+	// Brand names are unique, ignoring case.
+	c.expect(409, "POST", "/brands", obj{"name": "ford " + sfx}, nil)
+	c.expect(400, "POST", "/brands", obj{"name": " "}, nil)
+
+	c.expect(201, "POST", "/products", obj{
+		"sku": "B-" + sfx, "name": "Branded", "category_id": cat.ID,
+		"brand_id": withProducts.ID, "unit_price_cents": 100,
+	}, &withBrand)
+	c.expect(201, "POST", "/products", obj{
+		"sku": "N-" + sfx, "name": "No brand", "category_id": cat.ID, "unit_price_cents": 100,
+	}, &noBrand)
+	c.expect(422, "POST", "/products", obj{
+		"sku": "X-" + sfx, "name": "Bad brand", "category_id": cat.ID,
+		"brand_id": 999999999, "unit_price_cents": 100,
+	}, nil)
+
+	// Brand listing keeps brands with zero products (LEFT JOIN + COUNT(p.id)).
+	var brands []struct {
+		ID           int64 `json:"id"`
+		ProductCount int64 `json:"product_count"`
+	}
+	c.expect(200, "GET", "/brands", nil, &brands)
+	counts := map[int64]int64{}
+	for _, b := range brands {
+		counts[b.ID] = b.ProductCount
+	}
+	if n, ok := counts[noProducts.ID]; !ok || n != 0 {
+		t.Fatalf("brand without products: count=%d present=%v, want 0 and present", n, ok)
+	}
+	if counts[withProducts.ID] != 1 {
+		t.Fatalf("brand with one product has count %d", counts[withProducts.ID])
+	}
+
+	// Anti-join: brands without products.
+	var orphans []struct {
+		ID int64 `json:"id"`
+	}
+	c.expect(200, "GET", "/reports/brands-without-products", nil, &orphans)
+	foundOrphan := false
+	for _, o := range orphans {
+		if o.ID == withProducts.ID {
+			t.Fatal("brand with products listed as having none")
+		}
+		if o.ID == noProducts.ID {
+			foundOrphan = true
+		}
+	}
+	if !foundOrphan {
+		t.Fatal("brand without products missing from anti-join")
+	}
+
+	// What each join type contains for our three interesting rows.
+	cases := []struct {
+		kind           string
+		wantMatched    bool
+		wantEmptyBrand bool
+		wantNoBrandPr  bool
+	}{
+		{"inner", true, false, false},
+		{"left", true, true, false},
+		{"right", true, false, true},
+		{"full", true, true, true},
+	}
+	for _, tc := range cases {
+		var rows []joinRow
+		c.expect(200, "GET", "/reports/brand-product-join?type="+tc.kind, nil, &rows)
+
+		var matched, emptyBrand, noBrandProduct bool
+		for _, r := range rows {
+			switch {
+			case r.hasBrand(withProducts.ID) && r.hasProduct(withBrand.ID):
+				matched = true
+				if r.CategoryName == nil || *r.CategoryName != "Cars "+sfx {
+					t.Fatalf("%s join: unexpected category %v", tc.kind, r.CategoryName)
+				}
+			case r.hasBrand(noProducts.ID) && r.ProductID == nil:
+				emptyBrand = true
+			case r.BrandID == nil && r.hasProduct(noBrand.ID):
+				noBrandProduct = true
+			}
+		}
+		if matched != tc.wantMatched || emptyBrand != tc.wantEmptyBrand || noBrandProduct != tc.wantNoBrandPr {
+			t.Fatalf("%s join: matched=%v emptyBrand=%v productWithoutBrand=%v; want %v %v %v",
+				tc.kind, matched, emptyBrand, noBrandProduct,
+				tc.wantMatched, tc.wantEmptyBrand, tc.wantNoBrandPr)
+		}
+	}
+	c.expect(400, "GET", "/reports/brand-product-join?type=cross", nil, nil)
+
+	// Searching products by brand and by category.
+	var list []struct {
+		ID        int64   `json:"id"`
+		BrandName *string `json:"brand_name"`
+	}
+	c.expect(200, "GET", fmt.Sprintf("/products?brand_id=%d", withProducts.ID), nil, &list)
+	if len(list) != 1 || list[0].ID != withBrand.ID || list[0].BrandName == nil {
+		t.Fatalf("brand filter returned %+v", list)
+	}
+	c.expect(200, "GET", fmt.Sprintf("/products?brand_id=%d", noProducts.ID), nil, &list)
+	if len(list) != 0 {
+		t.Fatalf("brand without products returned %d products", len(list))
+	}
+	c.expect(200, "GET", fmt.Sprintf("/products?category_id=%d&brand_id=%d", cat.ID, withProducts.ID), nil, &list)
+	if len(list) != 1 {
+		t.Fatalf("category + brand filter returned %d products, want 1", len(list))
+	}
+	// The product without a brand still appears when filtering by category only.
+	c.expect(200, "GET", fmt.Sprintf("/products?category_id=%d", cat.ID), nil, &list)
+	if len(list) != 2 {
+		t.Fatalf("category filter returned %d products, want 2", len(list))
+	}
+
+	// The product detail shows the brand name.
+	var detail struct {
+		BrandName *string `json:"brand_name"`
+	}
+	c.expect(200, "GET", fmt.Sprintf("/products/%d", withBrand.ID), nil, &detail)
+	if detail.BrandName == nil || *detail.BrandName != "Has products "+sfx {
+		t.Fatalf("detail brand = %v", detail.BrandName)
+	}
+}

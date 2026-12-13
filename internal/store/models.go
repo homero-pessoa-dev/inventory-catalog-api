@@ -32,12 +32,25 @@ type Warehouse struct {
 	Location *string `db:"location" json:"location"`
 }
 
+type Brand struct {
+	ID   int64  `db:"id" json:"id"`
+	Name string `db:"name" json:"name"`
+}
+
+// BrandSummary is a brand with the number of products that reference it.
+type BrandSummary struct {
+	ID           int64  `db:"id" json:"id"`
+	Name         string `db:"name" json:"name"`
+	ProductCount int64  `db:"product_count" json:"product_count"`
+}
+
 type Product struct {
 	ID             int64     `db:"id" json:"id"`
 	SKU            string    `db:"sku" json:"sku"`
 	Name           string    `db:"name" json:"name"`
 	Description    string    `db:"description" json:"description"`
 	CategoryID     int64     `db:"category_id" json:"category_id"`
+	BrandID        *int64    `db:"brand_id" json:"brand_id"`
 	UnitPriceCents int64     `db:"unit_price_cents" json:"unit_price_cents"`
 	Active         bool      `db:"active" json:"active"`
 	CreatedAt      time.Time `db:"created_at" json:"created_at"`
@@ -52,6 +65,8 @@ type ProductSummary struct {
 	Description    string    `db:"description" json:"description"`
 	CategoryID     int64     `db:"category_id" json:"category_id"`
 	CategoryName   string    `db:"category_name" json:"category_name"`
+	BrandID        *int64    `db:"brand_id" json:"brand_id"`
+	BrandName      *string   `db:"brand_name" json:"brand_name"`
 	UnitPriceCents int64     `db:"unit_price_cents" json:"unit_price_cents"`
 	Active         bool      `db:"active" json:"active"`
 	TotalStock     int64     `db:"total_stock" json:"total_stock"`
@@ -79,6 +94,7 @@ type StockLine struct {
 type ProductDetail struct {
 	Product
 	CategoryPath string            `json:"category_path"`
+	BrandName    *string           `json:"brand_name"`
 	Suppliers    []ProductSupplier `json:"suppliers"`
 	Stock        []StockLine       `json:"stock"`
 }
@@ -136,4 +152,15 @@ type MarginRow struct {
 	CostCents      int64    `db:"cost_cents" json:"cost_cents"`
 	UnitPriceCents int64    `db:"unit_price_cents" json:"unit_price_cents"`
 	MarginPercent  *float64 `db:"margin_percent" json:"margin_percent"`
+}
+
+// BrandProductRow is one row of the brand x product join report. Every column
+// except the join kind can be NULL, depending on which side had no match.
+type BrandProductRow struct {
+	BrandID      *int64  `db:"brand_id" json:"brand_id"`
+	BrandName    *string `db:"brand_name" json:"brand_name"`
+	ProductID    *int64  `db:"product_id" json:"product_id"`
+	ProductSKU   *string `db:"product_sku" json:"product_sku"`
+	ProductName  *string `db:"product_name" json:"product_name"`
+	CategoryName *string `db:"category_name" json:"category_name"`
 }

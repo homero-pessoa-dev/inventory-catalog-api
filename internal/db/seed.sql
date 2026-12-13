@@ -35,6 +35,19 @@ BEGIN
     ) AS v (sku, name, description, cat, price)
     JOIN categories c ON c.name = v.cat;
 
+    -- Brands: "Orbit" has no products, and the Standing Desk has no brand.
+    -- Both are intentional, to show how the join types differ.
+    INSERT INTO brands (name) VALUES ('Zentek'), ('Nimbus'), ('Orbit');
+    UPDATE products p SET brand_id = b.id
+    FROM (VALUES
+        ('LAP-001', 'Zentek'),
+        ('LAP-002', 'Zentek'),
+        ('ACC-001', 'Nimbus'),
+        ('ACC-002', 'Nimbus')
+    ) AS v (sku, brand)
+    JOIN brands b ON b.name = v.brand
+    WHERE p.sku = v.sku;
+
     INSERT INTO product_suppliers (product_id, supplier_id, supplier_sku, cost_cents, lead_time_days, is_preferred)
     SELECT p.id, s.id, v.ssku, v.cost, v.lead, v.pref
     FROM (VALUES

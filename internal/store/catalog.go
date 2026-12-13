@@ -60,33 +60,35 @@ func (s *Store) ListWarehouses(ctx context.Context) ([]Warehouse, error) {
 
 // ---- products -------------------------------------------------------------
 
-const productColumns = `id, sku, name, description, category_id, unit_price_cents, active, created_at, updated_at`
+const productColumns = `id, sku, name, description, category_id, brand_id, unit_price_cents, active, created_at, updated_at`
 
 type ProductInput struct {
 	SKU            string
 	Name           string
 	Description    string
 	CategoryID     int64
+	BrandID        *int64
 	UnitPriceCents int64
 	Active         *bool
 }
 
 func (s *Store) CreateProduct(ctx context.Context, in ProductInput) (Product, error) {
 	return one[Product](s.query(ctx,
-		`INSERT INTO products (sku, name, description, category_id, unit_price_cents, active)
-		 VALUES ($1, $2, $3, $4, $5, COALESCE($6, TRUE))
+		`INSERT INTO products (sku, name, description, category_id, unit_price_cents, active, brand_id)
+		 VALUES ($1, $2, $3, $4, $5, COALESCE($6, TRUE), $7)
 		 RETURNING `+productColumns,
-		in.SKU, in.Name, in.Description, in.CategoryID, in.UnitPriceCents, in.Active))
+		in.SKU, in.Name, in.Description, in.CategoryID, in.UnitPriceCents, in.Active, in.BrandID))
 }
 
 func (s *Store) UpdateProduct(ctx context.Context, id int64, in ProductInput) (Product, error) {
 	return one[Product](s.query(ctx,
 		`UPDATE products
 		    SET sku = $2, name = $3, description = $4, category_id = $5,
-		        unit_price_cents = $6, active = COALESCE($7, active), updated_at = now()
+		        unit_price_cents = $6, active = COALESCE($7, active), brand_id = $8,
+		        updated_at = now()
 		  WHERE id = $1
 		  RETURNING `+productColumns,
-		id, in.SKU, in.Name, in.Description, in.CategoryID, in.UnitPriceCents, in.Active))
+		id, in.SKU, in.Name, in.Description, in.CategoryID, in.UnitPriceCents, in.Active, in.BrandID))
 }
 
 func (s *Store) DeleteProduct(ctx context.Context, id int64) error {
@@ -96,6 +98,7 @@ func (s *Store) DeleteProduct(ctx context.Context, id int64) error {
 type ProductFilter struct {
 	Q          string // matches name or SKU, case-insensitive
 	CategoryID *int64 // includes every descendant category
+	BrandID    *int64
 	SupplierID *int64
 	Active     *bool
 	Limit      int
@@ -127,6 +130,9 @@ func (s *Store) ListProducts(ctx context.Context, f ProductFilter) ([]ProductSum
 		ph := arg("%" + f.Q + "%")
 		where = append(where, "(p.name ILIKE "+ph+" OR p.sku ILIKE "+ph+")")
 	}
+	if f.BrandID != nil {
+		where = append(where, "p.brand_id = "+arg(*f.BrandID))
+	}
 	if f.SupplierID != nil {
 		where = append(where, `EXISTS (SELECT 1 FROM product_suppliers ps
 			WHERE ps.product_id = p.id AND ps.supplier_id = `+arg(*f.SupplierID)+`)`)
@@ -136,11 +142,13 @@ func (s *Store) ListProducts(ctx context.Context, f ProductFilter) ([]ProductSum
 	}
 
 	sb.WriteString(`SELECT p.id, p.sku, p.name, p.description, p.category_id,
-			c.name AS category_name, p.unit_price_cents, p.active,
+			c.name AS category_name, p.brand_id, b.name AS brand_name,
+			p.unit_price_cents, p.active,
 			COALESCE(st.total, 0)::bigint AS total_stock,
 			p.created_at, p.updated_at
 		FROM products p
 		JOIN categories c ON c.id = p.category_id
+		LEFT JOIN brands b ON b.id = p.brand_id
 		LEFT JOIN (
 			SELECT product_id, SUM(quantity) AS total
 			FROM stock_levels
@@ -164,6 +172,13 @@ func (s *Store) GetProduct(ctx context.Context, id int64) (ProductDetail, error)
 		return d, err
 	}
 	d.Product = p
+
+	if p.BrandID != nil {
+		if err := s.pool.QueryRow(ctx, `SELECT name FROM brands WHERE id = $1`, *p.BrandID).
+			Scan(&d.BrandName); err != nil {
+			return d, err
+		}
+	}
 
 	// Walk from the product's category up to the root, then join the names
 	// root-first: "Electronics > Computers > Laptops".

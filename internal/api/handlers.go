@@ -110,6 +110,7 @@ type productBody struct {
 	Name           string `json:"name"`
 	Description    string `json:"description"`
 	CategoryID     int64  `json:"category_id"`
+	BrandID        *int64 `json:"brand_id"`
 	UnitPriceCents int64  `json:"unit_price_cents"`
 	Active         *bool  `json:"active"`
 }
@@ -134,6 +135,7 @@ func (b productBody) input() store.ProductInput {
 		Name:           strings.TrimSpace(b.Name),
 		Description:    b.Description,
 		CategoryID:     b.CategoryID,
+		BrandID:        b.BrandID,
 		UnitPriceCents: b.UnitPriceCents,
 		Active:         b.Active,
 	}
@@ -214,6 +216,14 @@ func (a *API) listProducts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.CategoryID = &id
+	}
+	if v := q.Get("brand_id"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "brand_id must be an integer")
+			return
+		}
+		f.BrandID = &id
 	}
 	if v := q.Get("supplier_id"); v != "" {
 		id, err := strconv.ParseInt(v, 10, 64)
@@ -372,6 +382,64 @@ func (a *API) inventoryValue(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) bestMargins(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.store.BestMargins(r.Context())
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+// ---- brands ---------------------------------------------------------------
+
+func (a *API) createBrand(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	b, err := a.store.CreateBrand(r.Context(), strings.TrimSpace(in.Name))
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, b)
+}
+
+func (a *API) listBrands(w http.ResponseWriter, r *http.Request) {
+	list, err := a.store.ListBrands(r.Context())
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (a *API) brandsWithoutProducts(w http.ResponseWriter, r *http.Request) {
+	list, err := a.store.BrandsWithoutProducts(r.Context())
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+// brandProductJoin runs the same brand x product query with a chosen join type
+// so the difference between INNER, LEFT, RIGHT and FULL joins is easy to see.
+func (a *API) brandProductJoin(w http.ResponseWriter, r *http.Request) {
+	kind := r.URL.Query().Get("type")
+	if kind == "" {
+		kind = "inner"
+	}
+	if !store.ValidJoinKind(kind) {
+		writeError(w, http.StatusBadRequest, "type must be one of: inner, left, right, full")
+		return
+	}
+	rows, err := a.store.BrandProductJoin(r.Context(), kind)
 	if err != nil {
 		fail(w, r, err)
 		return

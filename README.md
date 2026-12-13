@@ -12,6 +12,7 @@ The goal of this project is **relational modelling and hand-written SQL**: there
 |---|---|
 | Self-referencing hierarchy (category tree) | `categories.parent_id`, recursive CTEs |
 | One-to-many | category → products, product → stock movements |
+| Optional relationships and join types | `products.brand_id` is nullable; brands may have no products. `INNER`, `LEFT`, `RIGHT` and `FULL` joins return different rows (`/reports/brand-product-join`) |
 | Many-to-many **with attributes** | `product_suppliers` (cost, lead time), `stock_levels` (quantity, reorder level) |
 | Constraints as business rules | `CHECK`, `UNIQUE`, partial unique index, composite primary keys, `ON DELETE RESTRICT/CASCADE` |
 | Transactions | stock movement + stock level update are atomic |
@@ -26,6 +27,7 @@ See [docs/SQL_GUIDE.md](docs/SQL_GUIDE.md) for a walkthrough of the most interes
 erDiagram
     categories ||--o{ categories : "parent_id"
     categories ||--o{ products : "category_id"
+    brands |o--o{ products : "brand_id (optional)"
     products ||--o{ product_suppliers : ""
     suppliers ||--o{ product_suppliers : ""
     products ||--o{ stock_levels : ""
@@ -43,8 +45,13 @@ erDiagram
         text sku UK
         text name
         bigint category_id FK
+        bigint brand_id FK "nullable"
         bigint unit_price_cents
         boolean active
+    }
+    brands {
+        bigint id PK
+        text name UK
     }
     suppliers {
         bigint id PK
@@ -77,7 +84,7 @@ erDiagram
     }
 ```
 
-The full DDL, with comments, is in [`internal/db/migrations/001_init.sql`](internal/db/migrations/001_init.sql). Prices are stored as integer cents to avoid floating-point errors.
+The full DDL, with comments, is in [`internal/db/migrations/001_init.sql`](internal/db/migrations/001_init.sql) and [`002_brands.sql`](internal/db/migrations/002_brands.sql). Prices are stored as integer cents to avoid floating-point errors.
 
 ## Running it
 
@@ -109,10 +116,11 @@ All bodies are JSON. Money values are in cents. Errors look like `{"error": "...
 | GET | `/healthz` | Liveness check |
 | POST | `/categories` | Create a category (`name`, optional `parent_id`) |
 | GET | `/categories/tree` | Whole hierarchy, flattened depth-first, with `path` and `depth` |
+| POST / GET | `/brands` | Create a brand / list brands with their `product_count` (brands without products show 0) |
 | POST / GET | `/suppliers` | Create / list suppliers |
 | POST / GET | `/warehouses` | Create / list warehouses |
-| POST | `/products` | Create a product |
-| GET | `/products` | List with filters: `q`, `category_id` (includes subcategories), `supplier_id`, `active`, `limit`, `offset` |
+| POST | `/products` | Create a product (`brand_id` is optional) |
+| GET | `/products` | List with filters: `q`, `category_id` (includes subcategories), `brand_id`, `supplier_id`, `active`, `limit`, `offset` |
 | GET | `/products/{id}` | Detail: category path, suppliers, stock per warehouse |
 | PUT | `/products/{id}` | Replace a product |
 | DELETE | `/products/{id}` | Delete (409 if it has stock history) |
@@ -120,6 +128,8 @@ All bodies are JSON. Money values are in cents. Errors look like `{"error": "...
 | GET | `/products/{id}/movements` | Stock history, newest first |
 | POST | `/stock/movements` | Record a movement (`delta` ≠ 0, `reason`); 409 if stock would go negative |
 | PUT | `/stock/levels` | Set the reorder level for a product in a warehouse |
+| GET | `/reports/brands-without-products` | Brands nobody uses yet (anti-join) |
+| GET | `/reports/brand-product-join?type=` | Brands x products with `inner`, `left`, `right` or `full` join, to compare them |
 | GET | `/reports/low-stock` | Items at or below reorder level, with the supplier to buy from |
 | GET | `/reports/inventory-value` | Retail value of stock rolled up to top-level categories |
 | GET | `/reports/best-margins` | Margin of each product using its cheapest supplier |
@@ -129,6 +139,15 @@ All bodies are JSON. Money values are in cents. Errors look like `{"error": "...
 ```bash
 # Everything under "Electronics", including Computers > Laptops
 curl "localhost:8080/products?category_id=1"
+
+# Compare join types (demo data: brand "Orbit" has no products, the desk has no brand)
+curl "localhost:8080/reports/brand-product-join?type=inner"   # only matched pairs
+curl "localhost:8080/reports/brand-product-join?type=left"    # + brands without products
+curl "localhost:8080/reports/brand-product-join?type=right"   # + products without a brand
+curl "localhost:8080/reports/brand-product-join?type=full"    # both
+
+# Products of one brand
+curl "localhost:8080/products?brand_id=1"
 
 # One product with its category path, suppliers and stock
 curl localhost:8080/products/1

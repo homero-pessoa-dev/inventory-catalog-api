@@ -2,6 +2,40 @@
 
 A tour of the queries that make this project interesting. Everything below can be run with `make psql` after `make up` (the demo data is loaded). All of it lives in [`internal/store`](../internal/store).
 
+## 0. Joins: INNER, LEFT, RIGHT and FULL
+
+The schema has two "orphan" situations on purpose: a **brand with no products** and a **product with no brand** (`products.brand_id` is nullable). With the demo data, the brand *Orbit* has no products and the *Standing Desk* has no brand. The same query returns different rows depending on the join:
+
+```sql
+SELECT b.name AS brand, p.name AS product
+FROM brands b
+<JOIN> products p ON p.brand_id = b.id
+ORDER BY b.name NULLS LAST, p.name;
+```
+
+| Join | Rows returned | Orbit (no products) | Standing Desk (no brand) |
+|---|---|---|---|
+| `INNER JOIN` | only pairs that match on both sides | missing | missing |
+| `LEFT JOIN` | every brand, matched or not | `Orbit, NULL` | missing |
+| `RIGHT JOIN` | every product, matched or not | missing | `NULL, Standing Desk` |
+| `FULL OUTER JOIN` | everything from both sides | `Orbit, NULL` | `NULL, Standing Desk` |
+
+Try them live: `GET /reports/brand-product-join?type=inner|left|right|full`.
+
+Two related patterns:
+
+```sql
+-- Anti-join: brands that have no products (LEFT JOIN, then keep the unmatched rows)
+SELECT b.* FROM brands b LEFT JOIN products p ON p.brand_id = b.id WHERE p.id IS NULL;
+
+-- Counting with a LEFT JOIN: COUNT(p.id) ignores the NULL row, COUNT(*) would report 1 for Orbit
+SELECT b.name, COUNT(p.id) AS products
+FROM brands b LEFT JOIN products p ON p.brand_id = b.id
+GROUP BY b.id, b.name;
+```
+
+Searching products by brand and category is an `INNER JOIN` with categories plus a `LEFT JOIN` with brands (a product without a brand must still be listed): see `ListProducts` in `internal/store/catalog.go`.
+
 ## 1. A category tree with a recursive CTE
 
 Categories reference themselves through `parent_id`. To list the whole tree with a readable path:

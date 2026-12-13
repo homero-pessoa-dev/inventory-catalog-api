@@ -26,6 +26,9 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("POST /categories", a.createCategory)
 	mux.HandleFunc("GET /categories/tree", a.categoryTree)
 
+	mux.HandleFunc("POST /brands", a.createBrand)
+	mux.HandleFunc("GET /brands", a.listBrands)
+
 	mux.HandleFunc("POST /suppliers", a.createSupplier)
 	mux.HandleFunc("GET /suppliers", a.listSuppliers)
 
@@ -43,6 +46,8 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("POST /stock/movements", a.recordMovement)
 	mux.HandleFunc("PUT /stock/levels", a.setReorderLevel)
 
+	mux.HandleFunc("GET /reports/brands-without-products", a.brandsWithoutProducts)
+	mux.HandleFunc("GET /reports/brand-product-join", a.brandProductJoin)
 	mux.HandleFunc("GET /reports/low-stock", a.lowStock)
 	mux.HandleFunc("GET /reports/inventory-value", a.inventoryValue)
 	mux.HandleFunc("GET /reports/best-margins", a.bestMargins)
