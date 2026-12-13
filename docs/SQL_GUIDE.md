@@ -1,0 +1,151 @@
+# SQL guide
+
+A tour of the queries that make this project interesting. Everything below can be run with `make psql` after `make up` (the demo data is loaded). All of it lives in [`internal/store`](../internal/store).
+
+## 1. A category tree with a recursive CTE
+
+Categories reference themselves through `parent_id`. To list the whole tree with a readable path:
+
+```sql
+WITH RECURSIVE tree AS (
+    SELECT id, name, parent_id, 0 AS depth, name AS path
+    FROM categories
+    WHERE parent_id IS NULL                       -- anchor: the roots
+    UNION ALL
+    SELECT c.id, c.name, c.parent_id, t.depth + 1, t.path || ' > ' || c.name
+    FROM categories c
+    JOIN tree t ON c.parent_id = t.id             -- step: children of what we have
+)
+SELECT * FROM tree ORDER BY path;
+```
+
+Result with demo data: `Electronics`, `Electronics > Accessories`, `Electronics > Computers`, `Electronics > Computers > Laptops`, `Office`, `Office > Furniture`.
+
+## 2. "Everything under Electronics": walking down the tree
+
+`GET /products?category_id=1` must also return products filed under *Laptops*. The same recursive idea expands one category into its whole subtree:
+
+```sql
+WITH RECURSIVE subtree AS (
+    SELECT id FROM categories WHERE id = 1
+    UNION ALL
+    SELECT c.id FROM categories c JOIN subtree st ON c.parent_id = st.id
+)
+SELECT p.* FROM products p WHERE p.category_id IN (SELECT id FROM subtree);
+```
+
+## 3. The category path of a product: walking up the tree
+
+```sql
+WITH RECURSIVE ancestors AS (
+    SELECT id, parent_id, name, 1 AS lvl FROM categories WHERE id = 5
+    UNION ALL
+    SELECT c.id, c.parent_id, c.name, a.lvl + 1
+    FROM categories c JOIN ancestors a ON c.id = a.parent_id
+)
+SELECT string_agg(name, ' > ' ORDER BY lvl DESC) FROM ancestors;
+-- Electronics > Computers > Laptops
+```
+
+## 4. Many-to-many with data on the relationship
+
+`product_suppliers` is not just a join table: it stores `cost_cents`, `lead_time_days` and `is_preferred`. Two rules are enforced by the schema:
+
+- the primary key `(product_id, supplier_id)` prevents duplicate links;
+- a **partial unique index** allows at most one preferred supplier per product:
+
+```sql
+CREATE UNIQUE INDEX product_suppliers_one_preferred
+    ON product_suppliers (product_id) WHERE is_preferred;
+```
+
+## 5. Low stock with the best supplier: `LATERAL`
+
+For every stock row at or below its reorder level, pick the supplier to buy from (preferred first, then cheapest). A `LATERAL` subquery can reference the outer row, which a plain join cannot:
+
+```sql
+SELECT p.sku, w.code, sl.quantity, sl.reorder_level, best.name AS supplier, best.cost_cents
+FROM stock_levels sl
+JOIN products p   ON p.id = sl.product_id
+JOIN warehouses w ON w.id = sl.warehouse_id
+LEFT JOIN LATERAL (
+    SELECT s.name, ps.cost_cents
+    FROM product_suppliers ps JOIN suppliers s ON s.id = ps.supplier_id
+    WHERE ps.product_id = p.id
+    ORDER BY ps.is_preferred DESC, ps.cost_cents
+    LIMIT 1
+) best ON TRUE
+WHERE p.active AND sl.quantity <= sl.reorder_level;
+```
+
+## 6. Rolling stock value up to top-level categories
+
+A recursive CTE maps *every* category to its root; then ordinary joins and `GROUP BY` do the rest. Products in *Laptops* count towards *Electronics*:
+
+```sql
+WITH RECURSIVE category_roots AS (
+    SELECT id, id AS root_id FROM categories WHERE parent_id IS NULL
+    UNION ALL
+    SELECT c.id, cr.root_id FROM categories c JOIN category_roots cr ON c.parent_id = cr.id
+)
+SELECT root.name,
+       COUNT(DISTINCT p.id)                              AS products,
+       COALESCE(SUM(sl.quantity), 0)                     AS units,
+       COALESCE(SUM(sl.quantity::bigint * p.unit_price_cents), 0) AS retail_value_cents
+FROM categories root
+JOIN category_roots cr ON cr.root_id = root.id
+LEFT JOIN products p       ON p.category_id = cr.id
+LEFT JOIN stock_levels sl  ON sl.product_id = p.id
+GROUP BY root.id, root.name
+ORDER BY retail_value_cents DESC;
+```
+
+`LEFT JOIN`s keep categories without products or stock in the result (with zeros) instead of silently dropping them.
+
+## 7. Cheapest supplier per product: window functions
+
+`ROW_NUMBER() OVER (PARTITION BY ...)` numbers each product's suppliers by cost; keeping `rn = 1` leaves one row per product:
+
+```sql
+SELECT * FROM (
+    SELECT p.sku, s.name AS supplier, ps.cost_cents,
+           ROW_NUMBER() OVER (PARTITION BY p.id ORDER BY ps.cost_cents, s.name) AS rn
+    FROM products p
+    JOIN product_suppliers ps ON ps.product_id = p.id
+    JOIN suppliers s ON s.id = ps.supplier_id
+) ranked
+WHERE rn = 1;
+```
+
+## 8. Atomic stock movements
+
+Two statements run in one transaction (`internal/store/stock.go`):
+
+```sql
+INSERT INTO stock_movements (product_id, warehouse_id, delta, reason) VALUES ($1, $2, $3, $4);
+
+INSERT INTO stock_levels (product_id, warehouse_id, quantity) VALUES ($1, $2, $3)
+ON CONFLICT (product_id, warehouse_id)
+DO UPDATE SET quantity = stock_levels.quantity + EXCLUDED.quantity;
+```
+
+The `CHECK (quantity >= 0)` on `stock_levels` rejects an oversell. Because both statements share the transaction, the rejected movement is rolled back too, so `stock_levels.quantity` always equals the sum of `stock_movements.delta` for that product and warehouse. You can verify that invariant with:
+
+```sql
+SELECT sl.product_id, sl.warehouse_id, sl.quantity, COALESCE(SUM(m.delta), 0) AS from_history
+FROM stock_levels sl
+LEFT JOIN stock_movements m USING (product_id, warehouse_id)
+GROUP BY sl.product_id, sl.warehouse_id, sl.quantity
+HAVING sl.quantity <> COALESCE(SUM(m.delta), 0);   -- should return no rows
+```
+
+(The demo data inserts one initial `purchase` movement per stock row so this holds from the start.)
+
+## Exercises
+
+Ideas to practise on top of this schema:
+
+1. Products with no supplier at all (`LEFT JOIN ... WHERE ps.product_id IS NULL`).
+2. Suppliers ranked by how many products they are the *only* source for.
+3. Monthly sales per category using `date_trunc('month', created_at)` over `stock_movements WHERE reason = 'sale'`.
+4. Products whose stock is spread across every warehouse vs. concentrated in one.

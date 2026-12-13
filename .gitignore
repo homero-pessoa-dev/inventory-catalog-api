@@ -1,0 +1,12 @@
+# Binaries
+/bin/
+/api
+*.exe
+*.test
+*.out
+
+# Env / editor
+.env
+.idea/
+.vscode/
+.DS_Store
