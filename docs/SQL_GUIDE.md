@@ -119,15 +119,18 @@ WHERE rn = 1;
 
 ## 8. Atomic stock movements
 
-Two statements run in one transaction (`internal/store/stock.go`):
+Two steps run in one transaction (`internal/store/stock.go`):
 
 ```sql
 INSERT INTO stock_movements (product_id, warehouse_id, delta, reason) VALUES ($1, $2, $3, $4);
 
-INSERT INTO stock_levels (product_id, warehouse_id, quantity) VALUES ($1, $2, $3)
-ON CONFLICT (product_id, warehouse_id)
-DO UPDATE SET quantity = stock_levels.quantity + EXCLUDED.quantity;
+UPDATE stock_levels SET quantity = quantity + $3
+WHERE product_id = $1 AND warehouse_id = $2;
+-- if no row was updated (first movement in this warehouse):
+INSERT INTO stock_levels (product_id, warehouse_id, quantity) VALUES ($1, $2, $3);
 ```
+
+A single `INSERT ... ON CONFLICT DO UPDATE` looks tempting, but PostgreSQL validates `CHECK` constraints against the row being *inserted* before it resolves the conflict, so a negative delta (a sale) would always be rejected. Updating first avoids that.
 
 The `CHECK (quantity >= 0)` on `stock_levels` rejects an oversell. Because both statements share the transaction, the rejected movement is rolled back too, so `stock_levels.quantity` always equals the sum of `stock_movements.delta` for that product and warehouse. You can verify that invariant with:
 

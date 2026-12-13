@@ -1,6 +1,11 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+)
 
 type MovementInput struct {
 	ProductID   int64
@@ -32,13 +37,26 @@ func (s *Store) RecordMovement(ctx context.Context, in MovementInput) (MovementR
 		return res, err
 	}
 
+	// Update the existing row first. A CHECK constraint is validated against the
+	// row being inserted *before* ON CONFLICT is resolved, so a single upsert
+	// with a negative delta would always be rejected.
 	err = tx.QueryRow(ctx, `
-		INSERT INTO stock_levels (product_id, warehouse_id, quantity)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (product_id, warehouse_id)
-		DO UPDATE SET quantity = stock_levels.quantity + EXCLUDED.quantity
+		UPDATE stock_levels SET quantity = quantity + $3
+		WHERE product_id = $1 AND warehouse_id = $2
 		RETURNING quantity`,
 		in.ProductID, in.WarehouseID, in.Delta).Scan(&res.QuantityAfter)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// First movement for this product in this warehouse. A negative delta
+		// here violates the CHECK constraint, which is the correct outcome
+		// (nothing to sell). The conflict clause covers a concurrent first insert.
+		err = tx.QueryRow(ctx, `
+			INSERT INTO stock_levels (product_id, warehouse_id, quantity)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (product_id, warehouse_id)
+			DO UPDATE SET quantity = stock_levels.quantity + EXCLUDED.quantity
+			RETURNING quantity`,
+			in.ProductID, in.WarehouseID, in.Delta).Scan(&res.QuantityAfter)
+	}
 	if err != nil {
 		return res, err
 	}
